@@ -134,13 +134,20 @@ public class RobotContainer {
         .rightTrigger(0.3)
         .whileTrue(intake.setStateCommand(IntakeState.INTAKE).repeatedly());
 
-    operatorController
-        .rightTrigger(0.3)
+    // operatorController
+    // .rightTrigger(0.3)
+    driveController
+        .leftTrigger()
         .whileTrue(superStructure.setStateCommand(SuperStructureState.PRE_SHOOT).repeatedly());
 
     driveController
         .rightBumper()
         .whileTrue(intake.setStateCommand(IntakeState.REVERSE).repeatedly());
+
+    driveController
+        .leftBumper()
+        .onTrue(Commands.runOnce(() -> turret.setExhibitionOverride(true)))
+        .onFalse(Commands.runOnce(() -> turret.setExhibitionOverride(false)));
 
     operatorController
         .leftTrigger(0.3)

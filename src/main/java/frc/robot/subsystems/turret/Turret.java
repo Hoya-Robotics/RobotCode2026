@@ -39,6 +39,7 @@ public class Turret extends StateSubsystem<TurretState> {
   private TurretIOOutputs outputs = new TurretIOOutputs();
   private Timer simShotTimer = new Timer();
   private boolean passing = false;
+  private boolean exhibitionOverride = false;
 
   private final LoggedTunableNumber flywheelIdleSpeed =
       new LoggedTunableNumber("Turret/Flywheel/idleSpeedRPS", 10);
@@ -68,6 +69,10 @@ public class Turret extends StateSubsystem<TurretState> {
 
   public Angle getHoodAngle() {
     return Rotations.of(inputs.hoodState.nativePosition());
+  }
+
+  public void setExhibitionOverride(boolean override) {
+    this.exhibitionOverride = override;
   }
 
   public AngularVelocity getShooterSpeed() {
@@ -174,7 +179,13 @@ public class Turret extends StateSubsystem<TurretState> {
                 TurretConstants.trenchHoodAngle.in(Rotations));
         break;
       case SHOOT:
-        outputs.flywheelRPS = parameters.flywheelSpeed().in(RotationsPerSecond);
+        if (!exhibitionOverride) {
+          outputs.flywheelRPS = parameters.flywheelSpeed().in(RotationsPerSecond);
+        } else {
+          outputs.flywheelRPS = 10.0;
+          outputs.hoodSetpointRots = Units.degreesToRotations(8.0);
+          outputs.azimuthSetpointRots = 0.0;
+        }
         break;
       default:
         break;
