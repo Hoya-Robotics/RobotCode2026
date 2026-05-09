@@ -13,6 +13,7 @@ import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.math.util.Units;
 import edu.wpi.first.units.measure.Angle;
 import edu.wpi.first.units.measure.AngularVelocity;
+import edu.wpi.first.units.measure.Distance;
 import edu.wpi.first.units.measure.LinearVelocity;
 import edu.wpi.first.wpilibj.Timer;
 import frc.robot.Robot;
@@ -182,7 +183,7 @@ public class Turret extends StateSubsystem<TurretState> {
         if (!exhibitionOverride) {
           outputs.flywheelRPS = parameters.flywheelSpeed().in(RotationsPerSecond);
         } else {
-          outputs.flywheelRPS = 10.0;
+          outputs.flywheelRPS = 25.0;
           outputs.hoodSetpointRots = Units.degreesToRotations(8.0);
           outputs.azimuthSetpointRots = 0.0;
         }
@@ -202,17 +203,20 @@ public class Turret extends StateSubsystem<TurretState> {
         new Pose3d(
                 Inches.of(-6),
                 Inches.of(-6),
-                Inches.of(18.66694637),
-                new Rotation3d(Rotations.zero(), getHoodAngle(), getAzimuthAngle()))
+                Inches.of(16.8125),
+                new Rotation3d(Rotations.zero(), Rotations.zero(), getAzimuthAngle()))
             .transformBy(
                 new Transform3d(
-                    Inches.of(3.77617094), Inches.zero(), Inches.zero(), Rotation3d.kZero)));
+                    Inches.of(3.77617094),
+                    Inches.zero(),
+                    Inches.zero(),
+                    new Rotation3d(Rotations.zero(), getHoodAngle(), Rotations.zero()))));
     Logger.recordOutput(
         "Turret/AzimuthPose",
         new Pose3d(
             Inches.of(-6),
             Inches.of(-6),
-            Inches.of(13.375),
+            Inches.of(13.5),
             new Rotation3d(0.0, 0.0, getAzimuthAngle().in(Radians))));
   }
 
@@ -221,18 +225,33 @@ public class Turret extends StateSubsystem<TurretState> {
     if (!RobotState.getInstance().consumeFuel()) return;
     LinearVelocity launchSpeed =
         MetersPerSecond.of(
-            TurretConstants.launcherWheelRadius.times(2.0 * Math.PI).in(Meters)
-                * parameters
-                    .flywheelSpeed()
-                    .minus(RotationsPerSecond.of(6.0))
-                    .in(RotationsPerSecond));
+            TurretConstants.launcherWheelRadius.times(3.0 * Math.PI).in(Meters)
+                    // *
+                    // parameters.flywheelSpeed().minus(RotationsPerSecond.of(6.0)).in(RotationsPerSecond));
+                    * outputs.flywheelRPS
+                - 10.0);
+    // Compute launch height dynamically based on hood pivot height and the hood forward offset
+    // The hood transform used in logMechanisms() applies a forward X offset of 3.77617094 inches
+    // and rotates about the hood angle. We compute the vertical (Z) offset of that forward
+    // translation when the hood is pitched, and add it to the hood pivot height.
+    double hoodPivotHeightInches = 16.8125;
+    double hoodForwardOffsetInches = 5.91/2.0;
+    // hood angle from outputs.hoodSetpointRots (radians expected by Rotation3d). In logMechanisms
+    // they apply a Rotation3d(Rotations.zero(), getHoodAngle(), Rotations.zero()) then a Transform3d
+    // with X = hoodForwardOffset. That means the forward offset is pitched by the hood angle about Y.
+    double hoodAngleRad = Rotations.of(outputs.hoodSetpointRots).plus(Degrees.of(13.0)).in(Radians);
+    // Vertical component added by pitching the forward offset: offset * sin(pitch)
+    double deltaZInches = hoodForwardOffsetInches * Math.sin(hoodAngleRad);
+    Distance launchHeight = Inches.of(hoodPivotHeightInches + deltaZInches);
     RobotState.getInstance()
         .getFuelSim()
         .launchFuel(
             launchSpeed,
-            parameters.hoodAngle().unaryMinus().plus(Degrees.of(83.0)),
-            parameters.azimuthAngle(),
-            Inches.of(18.66694637));
+            // parameters.hoodAngle().unaryMinus().plus(Degrees.of(83.0)),
+            Rotations.of(outputs.hoodSetpointRots).unaryMinus().plus(Degrees.of(77.0)),
+            // parameters.azimuthAngle(),
+            Rotations.of(outputs.azimuthSetpointRots),
+            launchHeight);
     simShotTimer.restart();
   }
 }
