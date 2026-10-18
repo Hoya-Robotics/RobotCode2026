@@ -1,6 +1,7 @@
 package frc.robot.subsystems.turret;
 
 import static edu.wpi.first.units.Units.*;
+import static edu.wpi.first.units.Units.RadiansPerSecond;
 
 import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.filter.Debouncer;
@@ -184,7 +185,7 @@ public class Turret extends StateSubsystem<TurretState> {
           outputs.flywheelRPS = parameters.flywheelSpeed().in(RotationsPerSecond);
         } else {
           outputs.flywheelRPS = 25.0;
-          outputs.hoodSetpointRots = Units.degreesToRotations(8.0);
+          outputs.hoodSetpointRots = Units.degreesToRotations(0.0);
           outputs.azimuthSetpointRots = 0.0;
         }
         break;
@@ -223,35 +224,40 @@ public class Turret extends StateSubsystem<TurretState> {
   public void simulateShot() {
     if (simShotTimer.get() < 0.35) return;
     if (!RobotState.getInstance().consumeFuel()) return;
-    LinearVelocity launchSpeed =
-        MetersPerSecond.of(
-            TurretConstants.launcherWheelRadius.times(3.0 * Math.PI).in(Meters)
-                    // *
-                    // parameters.flywheelSpeed().minus(RotationsPerSecond.of(6.0)).in(RotationsPerSecond));
-                    * outputs.flywheelRPS
-                - 10.0);
-    // Compute launch height dynamically based on hood pivot height and the hood forward offset
-    // The hood transform used in logMechanisms() applies a forward X offset of 3.77617094 inches
-    // and rotates about the hood angle. We compute the vertical (Z) offset of that forward
-    // translation when the hood is pitched, and add it to the hood pivot height.
-    double hoodPivotHeightInches = 16.8125;
-    double hoodForwardOffsetInches = 5.91/2.0;
-    // hood angle from outputs.hoodSetpointRots (radians expected by Rotation3d). In logMechanisms
-    // they apply a Rotation3d(Rotations.zero(), getHoodAngle(), Rotations.zero()) then a Transform3d
-    // with X = hoodForwardOffset. That means the forward offset is pitched by the hood angle about Y.
     double hoodAngleRad = Rotations.of(outputs.hoodSetpointRots).plus(Degrees.of(13.0)).in(Radians);
-    // Vertical component added by pitching the forward offset: offset * sin(pitch)
-    double deltaZInches = hoodForwardOffsetInches * Math.sin(hoodAngleRad);
-    Distance launchHeight = Inches.of(hoodPivotHeightInches + deltaZInches);
+    double deltaZInches = 4.455 * Math.sin(hoodAngleRad);
+    Distance launchHeight = Inches.of(16.8125 + deltaZInches);
+
+    // compute tangential speeds of main and hood wheels and use the average as the ball speed
+    double rpsMain = outputs.flywheelRPS; // rotations per second (requested)
+    // compute slip fraction dependent on rps (worse at higher speeds)
+    double slipLin = 0.0;
+    double slipQ = 0.000015;
+    double slip = slipLin * rpsMain + slipQ * rpsMain * rpsMain;
+    org.littletonrobotics.junction.Logger.recordOutput("Turret/Sim/slipFraction", slip);
+    double effectiveRpsMain = rpsMain * (1.0 - slip);
+    double mainRadius = Inches.of(1.5).in(Meters); // meters
+    double hoodRadius = Inches.of(0.5).in(Meters); // meters
+    double rpsHood = effectiveRpsMain * 2.1111;
+    double vMain = 2.0 * Math.PI * mainRadius * effectiveRpsMain;
+    double vHood = 2.0 * Math.PI * hoodRadius * rpsHood;
+    // ball linear speed is reduced by the hood; approximate with the mean of the two surface speeds
+    double ballLinearSpeed = 0.5 * (vMain + vHood);
+    LinearVelocity launchSpeed = MetersPerSecond.of(ballLinearSpeed);
+
+    // ball radius is ~0.075 m (matches FuelSim FUEL_RADIUS)
+    double ballRadius = 0.075; // meters
+    double spinRadPerSec = (vMain - vHood) / ballRadius;
+    org.littletonrobotics.junction.Logger.recordOutput("Turret/Sim/ballSpinRPS", spinRadPerSec);
+
     RobotState.getInstance()
         .getFuelSim()
         .launchFuel(
             launchSpeed,
-            // parameters.hoodAngle().unaryMinus().plus(Degrees.of(83.0)),
-            Rotations.of(outputs.hoodSetpointRots).unaryMinus().plus(Degrees.of(77.0)),
-            // parameters.azimuthAngle(),
+            Rotations.of(Units.degreesToRotations(77.0) - outputs.hoodSetpointRots),
             Rotations.of(outputs.azimuthSetpointRots),
-            launchHeight);
+            launchHeight,
+            RadiansPerSecond.of(spinRadPerSec));
     simShotTimer.restart();
   }
 }

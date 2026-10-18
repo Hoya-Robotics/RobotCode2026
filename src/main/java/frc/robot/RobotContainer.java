@@ -187,6 +187,7 @@ public class RobotContainer {
         () -> intake.getCurrentState() == IntakeState.INTAKE,
         RobotState.getInstance()::addFuel);
     fuelSim.enableAirResistance();
+    fuelSim.enableMagnus();
     fuelSim.start();
 
     RobotState.getInstance().registerFuelSim(fuelSim);

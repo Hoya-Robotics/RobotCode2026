@@ -4,6 +4,7 @@ package frc.robot.util;
 import static edu.wpi.first.units.Units.Meters;
 import static edu.wpi.first.units.Units.MetersPerSecond;
 import static edu.wpi.first.units.Units.Radians;
+import static edu.wpi.first.units.Units.RadiansPerSecond;
 
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Pose3d;
@@ -16,6 +17,7 @@ import edu.wpi.first.math.kinematics.ChassisSpeeds;
 import edu.wpi.first.networktables.NetworkTableInstance;
 import edu.wpi.first.networktables.StructArrayPublisher;
 import edu.wpi.first.units.measure.Angle;
+import edu.wpi.first.units.measure.AngularVelocity;
 import edu.wpi.first.units.measure.Distance;
 import edu.wpi.first.units.measure.LinearVelocity;
 import edu.wpi.first.wpilibj.Timer;
@@ -49,6 +51,9 @@ public class FuelSim {
   // https://en.wikipedia.org/wiki/Drag_coefficient#/media/File:14ilf1l.svg
   protected static final double DRAG_COF = 0.63; // dimensionless
   protected static final double DRAG_FORCE_FACTOR = 0.5 * AIR_DENSITY * DRAG_COF * FUEL_CROSS_AREA;
+  // Magnus effect - lift proportional to spin x velocity
+  // Approximate Magnus coefficient (dimensionless). Tweakable for realism.
+  protected static final double MAGNUS_COEF = 1.2e-4; // N/(rad/s * m/s) approx
 
   protected static final Translation3d[] FIELD_XZ_LINE_STARTS = {
     new Translation3d(0, 0, 0),
@@ -102,13 +107,22 @@ public class FuelSim {
         FIELD_LENGTH - 4.61 + TRENCH_BAR_WIDTH / 2, FIELD_WIDTH, TRENCH_HEIGHT + TRENCH_BAR_HEIGHT),
   };
 
-  protected static class Fuel {
+  protected class Fuel {
     protected Translation3d pos;
     protected Translation3d vel;
+    // Angular spin about the ball's center. Positive value means spin around Z axis
+    // For a more complete model this could be a 3D vector; we use scalar about Z for simplicity.
+    protected AngularVelocity spin = RadiansPerSecond.of(0.0);
 
     protected Fuel(Translation3d pos, Translation3d vel) {
       this.pos = pos;
       this.vel = vel;
+    }
+
+    protected Fuel(Translation3d pos, Translation3d vel, AngularVelocity spin) {
+      this.pos = pos;
+      this.vel = vel;
+      this.spin = spin;
     }
 
     protected Fuel(Translation3d pos) {
@@ -120,6 +134,7 @@ public class FuelSim {
       if (pos.getZ() > FUEL_RADIUS) {
         Translation3d Fg = GRAVITY.times(FUEL_MASS);
         Translation3d Fd = new Translation3d();
+        Translation3d Fm = new Translation3d();
 
         if (simulateAirResistance) {
           double speed = vel.getNorm();
@@ -128,7 +143,27 @@ public class FuelSim {
           }
         }
 
-        Translation3d accel = Fg.plus(Fd).div(FUEL_MASS);
+        // Magnus (lift) force approximation: F_m = MAGNUS_COEF * spin * (omega_hat x v)
+        // Here we approximate spin as about the Z axis (out of plane), so omega points in Z.
+        // omega x v gives a vector perpendicular to velocity in the XY plane and with a Z
+        // component from cross with any vertical velocity. For simplicity implement 3D cross
+        // using omega = (0,0,spin)
+        double spinRps = this.spin.in(RadiansPerSecond);
+        if (FuelSim.this.simulateMagnus && Math.abs(spinRps) > 1e-6) {
+          // omega vector
+          Translation3d omega = new Translation3d(0, 0, spinRps);
+          // omega x v
+          Translation3d omegaCrossV =
+              new Translation3d(
+                  omega.getY() * vel.getZ() - omega.getZ() * vel.getY(),
+                  omega.getZ() * vel.getX() - omega.getX() * vel.getZ(),
+                  omega.getX() * vel.getY() - omega.getY() * vel.getX());
+
+          // Scale by coefficient and ball properties
+          Fm = omegaCrossV.times(MAGNUS_COEF);
+        }
+
+        Translation3d accel = Fg.plus(Fd).plus(Fm).div(FUEL_MASS);
         vel = vel.plus(accel.times(PERIOD / subticks));
       }
       if (Math.abs(vel.getZ()) < 0.05 && pos.getZ() <= FUEL_RADIUS + 0.03) {
@@ -329,6 +364,10 @@ public class FuelSim {
   protected ArrayList<Fuel> fuels = new ArrayList<>();
   protected boolean running = false;
   protected boolean simulateAirResistance = false;
+
+  /** Enable/disable Magnus effect (spin lift) in the simulation */
+  protected boolean simulateMagnus = false;
+
   protected Supplier<Pose2d> robotPoseSupplier = null;
   protected Supplier<ChassisSpeeds> robotFieldSpeedsSupplier = null;
   protected double robotWidth; // size along the robot's y axis
@@ -338,6 +377,16 @@ public class FuelSim {
   protected int subticks = 5;
   protected double loggingFreqHz = 10;
   protected Timer loggingTimer = new Timer();
+
+  /** Enable Magnus effect */
+  public void enableMagnus() {
+    this.simulateMagnus = true;
+  }
+
+  /** Disable Magnus effect */
+  public void disableMagnus() {
+    this.simulateMagnus = false;
+  }
 
   /**
    * Creates a new instance of FuelSim
@@ -543,6 +592,11 @@ public class FuelSim {
     fuels.add(new Fuel(pos, vel));
   }
 
+  /** Adds a fuel onto the field with spin in rad/s about Z axis */
+  public void spawnFuel(Translation3d pos, Translation3d vel, AngularVelocity spin) {
+    fuels.add(new Fuel(pos, vel, spin));
+  }
+
   /**
    * Spawns a fuel onto the field with a specified launch velocity and angles, accounting for robot
    * movement
@@ -582,6 +636,40 @@ public class FuelSim {
     yVel += fieldSpeeds.vyMetersPerSecond;
 
     spawnFuel(launchPose.getTranslation(), new Translation3d(xVel, yVel, verticalVel));
+  }
+
+  /** Launch with spin (rad/s about Z) */
+  public void launchFuel(
+      LinearVelocity launchVelocity,
+      Angle hoodAngle,
+      Angle turretYaw,
+      Distance launchHeight,
+      AngularVelocity spin) {
+    if (robotPoseSupplier == null || robotFieldSpeedsSupplier == null) {
+      throw new IllegalStateException("Robot must be registered before launching fuel.");
+    }
+
+    Pose3d launchPose =
+        new Pose3d(this.robotPoseSupplier.get())
+            .plus(
+                new Transform3d(
+                    new Translation3d(Meters.zero(), Meters.zero(), launchHeight),
+                    Rotation3d.kZero));
+    ChassisSpeeds fieldSpeeds = this.robotFieldSpeedsSupplier.get();
+
+    double horizontalVel = Math.cos(hoodAngle.in(Radians)) * launchVelocity.in(MetersPerSecond);
+    double verticalVel = Math.sin(hoodAngle.in(Radians)) * launchVelocity.in(MetersPerSecond);
+    double xVel =
+        horizontalVel
+            * Math.cos(turretYaw.plus(launchPose.getRotation().getMeasureZ()).in(Radians));
+    double yVel =
+        horizontalVel
+            * Math.sin(turretYaw.plus(launchPose.getRotation().getMeasureZ()).in(Radians));
+
+    xVel += fieldSpeeds.vxMetersPerSecond;
+    yVel += fieldSpeeds.vyMetersPerSecond;
+
+    spawnFuel(launchPose.getTranslation(), new Translation3d(xVel, yVel, verticalVel), spin);
   }
 
   protected void handleRobotCollision(Fuel fuel, Pose2d robot, Translation2d robotVel) {
